@@ -400,8 +400,10 @@ hold frozen facts. One edge exists per `(entity1, entity2, relation class name)`
 
 ### Language: LLMs into and out of typed data
 
-Every call takes a Pydantic AI `Model` instance as `llm` and is **synchronous** (`run_sync`). From
-async code, see the event-loop gotcha below.
+Every call takes a Pydantic AI `Model` instance as `llm`. `EnumClassifier`, `ModelPopulator`,
+`FactDescriber` and `describe_facts` are **synchronous** (`run_sync`). For async code use their
+twins, which take the same arguments and are awaited: `AsyncEnumClassifier`, `AsyncModelPopulator`,
+`AsyncFactDescriber` and `describe_facts_async` (see the event-loop gotcha below).
 Docstrings, `Field(description=...)` and `DocEnum` / `AutoDocEnum` member docs are written into
 the prompts automatically, so document your types well. `DocEnum` members take an explicit value
 and an optional docstring (`BOOK = "book", "reserve a table"`). `AutoDocEnum` members are numbered
@@ -895,10 +897,12 @@ assert final.plan == ["move C onto table", "move B onto C", "move A onto B"]
   operator self-reference.
 - **`BinaryRelation` subclasses must re-declare `entity1` / `entity2` with `Field(frozen=True)`**,
   or class creation raises `TypeError`. The same applies to any field named in `fixed_field_names()`.
-- **The language helpers are blocking, and they fail inside a running event loop.** From `async`
-  code (FastAPI handlers, bots, `asyncio.run(...)` apps), call them through
-  `await asyncio.to_thread(helper, ...)`, e.g.
-  `intent, conf = await asyncio.to_thread(classifier, utterance, llm)`. Called directly,
+- **The sync language helpers are blocking, and they fail inside a running event loop.** From
+  `async` code (FastAPI handlers, bots, `asyncio.run(...)` apps, Pyodide), use the async twins:
+  `intent, conf = await AsyncEnumClassifier(Intent, task)(utterance, llm)`,
+  `booking = await AsyncModelPopulator(Booking, task)(utterance, llm)`,
+  `await AsyncFactDescriber(...)(...)` and `await describe_facts_async(...)`. They take the same
+  arguments and build the same prompts. Called directly inside an event loop, the sync
   `ModelPopulator`, `FactDescriber` and `describe_facts` raise `RuntimeError`, and `EnumClassifier`
   silently returns `None`, because it counts errors as `None` votes. Its confidence then still
   looks high, since confidence only measures agreement across trials.

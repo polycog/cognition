@@ -1,7 +1,9 @@
+# pylint: disable=too-many-lines
 """
 Tests for language code
 """
 
+import asyncio
 import inspect
 import unittest
 from enum import Enum, StrEnum, auto
@@ -13,6 +15,9 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 
 from cognition import (
+    AsyncEnumClassifier,
+    AsyncFactDescriber,
+    AsyncModelPopulator,
     AutoDocEnum,
     DocEnum,
     EmpiricalConfidence,
@@ -25,6 +30,7 @@ from cognition import (
     basemodel_field_doc,
     basemodel_name_doc,
     describe_facts,
+    describe_facts_async,
     enum_description,
     enum_item_doc,
     enum_name_doc,
@@ -519,13 +525,37 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
             CountingModelFunc.always(FruitSchema(value=Fruit.APPLE)),
             model_name="always_apple",
         )
+        model_apple2 = FunctionModel(
+            CountingModelFunc.always(FruitSchema(value=Fruit.APPLE)),
+            model_name="always_apple",
+        )
+
         model_first_none_then_banana = FunctionModel(
             CountingModelFunc(
                 lambda ct: FruitSchema(value=Fruit.BANANA if ct != 1 else None),
             ),
             model_name="first_none_then_banana",
         )
+        model_first_none_then_banana2 = FunctionModel(
+            CountingModelFunc(
+                lambda ct: FruitSchema(value=Fruit.BANANA if ct != 1 else None),
+            ),
+            model_name="first_none_then_banana",
+        )
+
         model_mod = FunctionModel(
+            CountingModelFunc(
+                lambda ct: FruitSchema(
+                    value=(
+                        None
+                        if (_mod := ct % (len(Fruit) + 1)) == 0
+                        else list(Fruit)[_mod - 1]
+                    )
+                )
+            ),
+            model_name="loops_through_options_and_none",
+        )
+        model_mod2 = FunctionModel(
             CountingModelFunc(
                 lambda ct: FruitSchema(
                     value=(
@@ -539,15 +569,31 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
         )
 
         classifier = EnumClassifier(Fruit, "Interpreting a shopping list")
+        classifier2 = AsyncEnumClassifier(Fruit, "Interpreting a shopping list")
+
         num_trials = len(Fruit) + 2
+
+        # ===
 
         with self.assertRaises(ValueError):
             classifier("🧑‍💻", model_apple, num_trials=0)
+
+        with self.assertRaises(ValueError):
+            asyncio.run(classifier2("🧑‍💻", model_apple2, num_trials=0))
+
+        # ===
 
         self.assertEqual(
             classifier("🧑‍💻", model_apple, num_trials=num_trials),
             (Fruit.APPLE, EmpiricalConfidence(num_trials, num_trials)),
         )
+
+        self.assertEqual(
+            asyncio.run(classifier2("🧑‍💻", model_apple2, num_trials=num_trials)),
+            (Fruit.APPLE, EmpiricalConfidence(num_trials, num_trials)),
+        )
+
+        # ===
 
         self.assertEqual(
             EnumClassifier.classify(
@@ -557,9 +603,33 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
+            asyncio.run(
+                AsyncEnumClassifier.classify(
+                    "🧑‍💻",
+                    Fruit,
+                    model_apple2,
+                    "Interpreting a shopping list",
+                    num_trials,
+                )
+            ),
+            (Fruit.APPLE, EmpiricalConfidence(num_trials, num_trials)),
+        )
+
+        # ===
+
+        self.assertEqual(
             classifier("🍌", model_first_none_then_banana, num_trials=num_trials),
             (Fruit.BANANA, EmpiricalConfidence(num_trials - 1, num_trials)),
         )
+
+        self.assertEqual(
+            asyncio.run(
+                classifier2("🍌", model_first_none_then_banana2, num_trials=num_trials)
+            ),
+            (Fruit.BANANA, EmpiricalConfidence(num_trials - 1, num_trials)),
+        )
+
+        # ===
 
         # ruff: ignore[RUF015]
         self.assertEqual(
@@ -567,9 +637,22 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
             (list(Fruit)[0], EmpiricalConfidence(2, num_trials)),
         )
 
+        # ruff: ignore[RUF015]
+        self.assertEqual(
+            asyncio.run(
+                classifier2("make the doctor happy", model_mod2, num_trials=num_trials)
+            ),
+            (list(Fruit)[0], EmpiricalConfidence(2, num_trials)),
+        )
+
         # ===
 
         assume_guest = FunctionModel(
+            CountingModelFunc.always(UserRoleSchema(value=UserRole.GUEST)),
+            model_name="always_guest",
+        )
+
+        assume_guest2 = FunctionModel(
             CountingModelFunc.always(UserRoleSchema(value=UserRole.GUEST)),
             model_name="always_guest",
         )
@@ -581,6 +664,19 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
                 assume_guest,
                 "assign user rights on the server",
                 num_trials=num_trials,
+            ),
+            (UserRole.GUEST, EmpiricalConfidence(num_trials, num_trials)),
+        )
+
+        self.assertEqual(
+            asyncio.run(
+                AsyncEnumClassifier.classify(
+                    "total sketch",
+                    UserRole,
+                    assume_guest2,
+                    "assign user rights on the server",
+                    num_trials=num_trials,
+                )
             ),
             (UserRole.GUEST, EmpiricalConfidence(num_trials, num_trials)),
         )
@@ -630,6 +726,7 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(enum_description(UserRole), DESC_USERROLE)
 
     # pylint: disable=too-many-statements
+    # pylint: disable=too-many-locals
     def test_bm_description(self) -> None:
         """Tests for base model description"""
 
@@ -660,8 +757,20 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
         others = (f_b, f_c)
 
         describer = FactDescriber(FruitSchema, task_desc)
+        describer2 = AsyncFactDescriber(FruitSchema, task_desc)
+
         self.assertEqual(
             describer.prompt(
+                target,
+                others,
+                "things",
+                "stuffs",
+            ),
+            DESC_FRUIT_PROMPT__FRUIT_TASK__A_BC,
+        )
+
+        self.assertEqual(
+            describer2.prompt(
                 target,
                 others,
                 "things",
@@ -677,8 +786,18 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
             model_name="knights_who_say_ni",
         )
 
+        model_mphg2 = FunctionModel(
+            lambda *args, **kwargs: ModelResponse(parts=(TextPart(knights_who_say),)),
+            model_name="knights_who_say_ni",
+        )
+
         self.assertEqual(
             describer(target, others, model_mphg),
+            knights_who_say,
+        )
+
+        self.assertEqual(
+            asyncio.run(describer2(target, others, model_mphg2)),
             knights_who_say,
         )
 
@@ -688,12 +807,37 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
+            asyncio.run(
+                AsyncFactDescriber.describe(target, task_desc, others, model_mphg2)
+            ),
+            knights_who_say,
+        )
+
+        self.assertEqual(
             describe_facts((target, f_b, f_c), task_desc, model_mphg, debug=True),
             DESC_FRUITS,
         )
 
         self.assertEqual(
+            asyncio.run(
+                describe_facts_async(
+                    (target, f_b, f_c), task_desc, model_mphg2, debug=True
+                )
+            ),
+            DESC_FRUITS,
+        )
+
+        self.assertEqual(
             describe_facts((target, f_b, f_c), task_desc, model_mphg, debug=False),
+            knights_who_say,
+        )
+
+        self.assertEqual(
+            asyncio.run(
+                describe_facts_async(
+                    (target, f_b, f_c), task_desc, model_mphg, debug=False
+                )
+            ),
             knights_who_say,
         )
 
@@ -950,14 +1094,41 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
             model_name="nest",
         )
 
+        model_nest2 = FunctionModel(
+            lambda *args, **kwargs: ModelResponse(
+                parts=(TextPart(nest.model_dump_json()),)
+            ),
+            model_name="nest",
+        )
+
+        # ===
+
         populator = ModelPopulator(NestedSchema, task_desc)
+        populator2 = AsyncModelPopulator(NestedSchema, task_desc)
 
         self.assertEqual(populator("utterance", model_nest, "things", "stuffs"), nest)
+        self.assertEqual(
+            asyncio.run(populator2("utterance", model_nest2, "things", "stuffs")), nest
+        )
+
         self.assertEqual(
             populator.prompt("utterance", "things", "stuffs"), PROMPT_NESTED
         )
 
         self.assertEqual(
+            populator2.prompt("utterance", "things", "stuffs"), PROMPT_NESTED
+        )
+
+        self.assertEqual(
             ModelPopulator.populate("utterance", NestedSchema, model_nest, task_desc),
+            nest,
+        )
+
+        self.assertEqual(
+            asyncio.run(
+                AsyncModelPopulator.populate(
+                    "utterance", NestedSchema, model_nest2, task_desc
+                )
+            ),
             nest,
         )

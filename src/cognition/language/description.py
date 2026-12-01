@@ -429,9 +429,10 @@ _OT2 = EgOnTop(entity1=_B2, entity2=_T)
 
 
 # pylint: disable=too-few-public-methods
-class FactDescriber[T: BaseModel]:
+class _DescriberBase[T: BaseModel]:
     """
-    Describes a category of BaseModel instances.
+    Shared parts of :class:`FactDescriber` and :class:`AsyncFactDescriber`:
+    the prompt, the conversation, and logging
     """
 
     def __init__(self, schema_type: type[T], task_desc: str | None) -> None:
@@ -524,6 +525,48 @@ class FactDescriber[T: BaseModel]:
             instance=str(instance), others=others_s, extra=extra_s
         )
 
+    def _convo(
+        self,
+        instance: T,
+        others: tuple[T, ...],
+        llm: Model,
+        extra: tuple[str, ...],
+        timeout_secs: int,
+    ) -> LanguageConvo[None, str]:
+        """
+        Logs the request and produces the conversation to run
+
+        :param instance: instance to describe
+        :param others: other facts for consideration
+        :param llm: textual model to utilize
+        :param extra: dynamic extra context to supply
+        :param timeout_secs: time given per LLM call
+        :return: conversation producing the description
+        """
+
+        _logger.info(
+            "Describing instance (%s) using %s",
+            instance,
+            llm.model_name,
+        )
+
+        _logger.debug(
+            "type=%s, timeout=%ss; others=%s; extra=%s",
+            type(instance).__name__,
+            timeout_secs,
+            others,
+            extra,
+        )
+
+        return _description_convo(llm, timeout_secs)
+
+
+class FactDescriber[T: BaseModel](_DescriberBase[T]):
+    """
+    Describes a category of BaseModel instances.
+    (blocking; see :class:`AsyncFactDescriber` for async code)
+    """
+
     def __call__(
         self,
         instance: T,
@@ -545,30 +588,8 @@ class FactDescriber[T: BaseModel]:
         """
 
         others_t = tuple(others)
-
-        _logger.info(
-            "Describing instance (%s) using %s",
-            instance,
-            llm.model_name,
-        )
-
-        _logger.debug(
-            "type=%s, timeout=%ss; others=%s; extra=%s",
-            type(instance).__name__,
-            timeout_secs,
-            others_t,
-            extra,
-        )
-
-        result = (
-            LanguageConvo(
-                model=llm,
-                system_prompt="You are a helpful assistant.",
-                model_settings={"timeout": timeout_secs},
-            )
-            .run_sync(self.prompt(instance, others_t, *extra))
-            .output
-        )
+        convo = self._convo(instance, others_t, llm, extra, timeout_secs)
+        result = convo.run_sync(self.prompt(instance, others_t, *extra)).output
 
         _logger.info("Description: '%s'", result)
 
@@ -601,32 +622,85 @@ class FactDescriber[T: BaseModel]:
         )
 
 
-def describe_facts(
-    instances: Iterable[BaseModel],
-    task_desc: str | None,
-    llm: Model,
-    timeout_secs: int = 10,
-    debug: bool = False,
-) -> str:
+class AsyncFactDescriber[T: BaseModel](_DescriberBase[T]):
     """
-    One-off description of a supplied set of facts
-
-    :param instances: instance(s) to describe
-    :param task_desc: textual description of the task
-    :param llm: textual model to utilize
-    :param timeout_secs: time given per LLM call
-    :param debug: returns the prompt instead of the description
-    :return: description (or prompt it debug)
+    Describes a category of BaseModel instances, for async code:
+    ``text = await AsyncFactDescriber(Booking, task)(booking, others, llm)``
     """
 
-    facts = tuple(instances)
+    async def __call__(
+        self,
+        instance: T,
+        others: Iterable[T],
+        llm: Model,
+        *extra: str,
+        timeout_secs: int = 10,
+    ) -> str:
+        """
+        Describes the instance
+        based upon a timeout budget.
 
-    _logger.info(
-        "Describing instances (%s) using %s (timeout=%ss)",
-        ", ".join(f"{f!s}" for f in instances),
-        llm.model_name,
-        timeout_secs,
+        :param instance: instance to describe
+        :param others: other facts for consideration
+        :param llm: textual model to utilize
+        :param extra: dynamic extra context to supply
+        :param timeout_secs: time given per LLM call
+        :return: description
+        """
+
+        others_t = tuple(others)
+        convo = self._convo(instance, others_t, llm, extra, timeout_secs)
+        result = (await convo.run(self.prompt(instance, others_t, *extra))).output
+
+        _logger.info("Description: '%s'", result)
+
+        return result
+
+    @classmethod
+    async def describe(
+        cls,
+        instance: T,
+        task_desc: str | None,
+        others: Iterable[T],
+        llm: Model,
+        *extra: str,
+        timeout_secs: int = 10,
+    ) -> str:
+        """
+        One-off instantiation and calling of a describer
+
+        :param instance: instance to describe
+        :param task_desc: textual description of the task
+        :param others: other facts for consideration
+        :param llm: textual model to utilize
+        :param extra: dynamic extra context to supply
+        :param timeout_secs: time given per LLM call
+        :return: description
+        """
+
+        return await cls(type(instance), task_desc)(
+            instance, others, llm, *extra, timeout_secs=timeout_secs
+        )
+
+
+def _description_convo(llm: Model, timeout_secs: int) -> LanguageConvo[None, str]:
+    """The conversation used for (free-text) descriptions"""
+
+    return LanguageConvo(
+        model=llm,
+        system_prompt="You are a helpful assistant.",
+        model_settings={"timeout": timeout_secs},
     )
+
+
+def _facts_prompt(facts: tuple[BaseModel, ...], task_desc: str | None) -> str:
+    """
+    The prompt for describing a set of facts together
+
+    :param facts: instances to describe
+    :param task_desc: textual description of the task
+    :return: prompt
+    """
 
     task_prefix = ""
     if task_desc:
@@ -678,18 +752,79 @@ def describe_facts(
         "which is on top of the surface named 'table'"
     )
 
+    return prompt
+
+
+def _log_facts_request(
+    facts: tuple[BaseModel, ...], llm: Model, timeout_secs: int
+) -> None:
+    _logger.info(
+        "Describing instances (%s) using %s (timeout=%ss)",
+        ", ".join(f"{f!s}" for f in facts),
+        llm.model_name,
+        timeout_secs,
+    )
+
+
+def describe_facts(
+    instances: Iterable[BaseModel],
+    task_desc: str | None,
+    llm: Model,
+    timeout_secs: int = 10,
+    debug: bool = False,
+) -> str:
+    """
+    One-off description of a supplied set of facts
+    (blocking; see :func:`describe_facts_async` for async code)
+
+    :param instances: instance(s) to describe
+    :param task_desc: textual description of the task
+    :param llm: textual model to utilize
+    :param timeout_secs: time given per LLM call
+    :param debug: returns the prompt instead of the description
+    :return: description (or prompt it debug)
+    """
+
+    facts = tuple(instances)
+    _log_facts_request(facts, llm, timeout_secs)
+    prompt = _facts_prompt(facts, task_desc)
+
     if debug:
         return prompt
 
-    result = (
-        LanguageConvo(
-            model=llm,
-            system_prompt="You are a helpful assistant.",
-            model_settings={"timeout": timeout_secs},
-        )
-        .run_sync(prompt)
-        .output
-    )
+    result = _description_convo(llm, timeout_secs).run_sync(prompt).output
+
+    _logger.info("Description: '%s'", result)
+
+    return result
+
+
+async def describe_facts_async(
+    instances: Iterable[BaseModel],
+    task_desc: str | None,
+    llm: Model,
+    timeout_secs: int = 10,
+    debug: bool = False,
+) -> str:
+    """
+    One-off description of a supplied set of facts, for async code
+
+    :param instances: instance(s) to describe
+    :param task_desc: textual description of the task
+    :param llm: textual model to utilize
+    :param timeout_secs: time given per LLM call
+    :param debug: returns the prompt instead of the description
+    :return: description (or prompt it debug)
+    """
+
+    facts = tuple(instances)
+    _log_facts_request(facts, llm, timeout_secs)
+    prompt = _facts_prompt(facts, task_desc)
+
+    if debug:
+        return prompt
+
+    result = (await _description_convo(llm, timeout_secs).run(prompt)).output
 
     _logger.info("Description: '%s'", result)
 

@@ -5,7 +5,8 @@ based upon natural language input
 
 import logging
 from collections import Counter
-from contextlib import suppress
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
 from string import Template
@@ -64,10 +65,10 @@ def enum_schema(
 
 
 # pylint: disable=too-few-public-methods
-class EnumClassifier[T: Enum]:
+class _ClassifierBase[T: Enum]:
     """
-    Function to classify an utterance (with confidence)
-    with respect to an enumerated type.
+    Shared parts of :class:`EnumClassifier` and :class:`AsyncEnumClassifier`:
+    the prompt, the conversation, logging, and aggregating trials
     """
 
     def __init__(self, enum_type: type[T], task_desc: str | None) -> None:
@@ -146,18 +147,17 @@ class EnumClassifier[T: Enum]:
 
         return self._template.substitute(utterance=utterance)
 
-    def __call__(
-        self, utterance: str, llm: Model, num_trials: int = 3, timeout_secs: int = 10
-    ) -> tuple[T | None, EmpiricalConfidence]:
+    def _convo(
+        self, utterance: str, llm: Model, num_trials: int, timeout_secs: int
+    ) -> LanguageConvo[None, BaseModel]:
         """
-        Classifies the utterance (with confidence)
-        based upon a timeout budget.
+        Logs and validates the request, and produces the conversation to run
 
         :param utterance: text to classify
         :param llm: textual model to utilize
         :param num_trials: number of classifications to perform & aggregate
-        :timeout_secs: time given per LLM call
-        :return: most common classification with confidence
+        :param timeout_secs: time given per LLM call
+        :return: conversation producing the schema
         """
 
         _logger.info(
@@ -179,36 +179,86 @@ class EnumClassifier[T: Enum]:
             _logger.error(e)
             raise e
 
-        convo = LanguageConvo(
+        return LanguageConvo(
             model=llm,
             output_type=self._schema,
             system_prompt="You are a helpful assistant.",
             model_settings={"timeout": timeout_secs},
         )
 
-        prompt = self.prompt(utterance)
+    @staticmethod
+    @contextmanager
+    def _trial(t: int, results: list[T | None]) -> Generator[None]:
+        """
+        One trial: adds a ``None`` slot to ``results`` for the body to fill in
+        (``results[t] = ...``), logs it, and swallows its errors so a failed trial
+        stays ``None`` (cancellation still propagates: it isn't an ``Exception``)
 
-        results = []
-        for t in range(num_trials):
-            result = None
+        :param t: trial number
+        :param results: results so far (one per trial)
+        """
 
-            _logger.debug("Trial %s: started", t)
+        results.append(None)
+        _logger.debug("Trial %s: started", t)
 
-            with suppress(Exception):
-                result = convo.run_sync(prompt).output.value  # type: ignore
+        with suppress(Exception):
+            yield
 
-            _logger.debug("Trial %s: ended (result=%s)", t, result)
+        _logger.debug("Trial %s: ended (result=%s)", t, results[t])
 
-            results.append(result)
+    @staticmethod
+    def _aggregate(
+        utterance: str, results: list[T | None]
+    ) -> tuple[T | None, EmpiricalConfidence]:
+        """
+        Most common result, with the agreement across trials
+
+        :param utterance: text that was classified
+        :param results: one result per trial (``None`` for no match or a failed trial)
+        :return: most common classification with confidence
+        """
 
         top_result, top_count = Counter(results).most_common(1)[0]
-        conf = EmpiricalConfidence(top_count, num_trials)
+        conf = EmpiricalConfidence(top_count, len(results))
 
         _logger.info(
             "Classification: '%s' => %s (confidence=%s)", utterance, top_result, conf
         )
 
         return top_result, conf
+
+
+# pylint: disable=too-few-public-methods
+class EnumClassifier[T: Enum](_ClassifierBase[T]):
+    """
+    Function to classify an utterance (with confidence)
+    with respect to an enumerated type.
+    (blocking; see :class:`AsyncEnumClassifier` for async code)
+    """
+
+    def __call__(
+        self, utterance: str, llm: Model, num_trials: int = 3, timeout_secs: int = 10
+    ) -> tuple[T | None, EmpiricalConfidence]:
+        """
+        Classifies the utterance (with confidence)
+        based upon a timeout budget.
+
+        :param utterance: text to classify
+        :param llm: textual model to utilize
+        :param num_trials: number of classifications to perform & aggregate
+        :timeout_secs: time given per LLM call
+        :return: most common classification with confidence
+        """
+
+        convo = self._convo(utterance, llm, num_trials, timeout_secs)
+        prompt = self.prompt(utterance)
+
+        results: list[T | None] = []
+        for t in range(num_trials):
+            with self._trial(t, results):
+                results[t] = convo.run_sync(prompt).output.value  # type: ignore
+
+        return self._aggregate(utterance, results)
 
     # pylint: disable=too-many-arguments
     # pylint: disable=too-many-positional-arguments
@@ -235,3 +285,62 @@ class EnumClassifier[T: Enum]:
         """
 
         return cls(enum_type, task_desc)(utterance, llm, num_trials, timeout_secs)
+
+
+# pylint: disable=too-few-public-methods
+class AsyncEnumClassifier[T: Enum](_ClassifierBase[T]):
+    """
+    Function to classify an utterance (with confidence)
+    with respect to an enumerated type, for async code:
+    ``value, conf = await AsyncEnumClassifier(Intent, task)(utterance, llm)``
+    """
+
+    async def __call__(
+        self, utterance: str, llm: Model, num_trials: int = 3, timeout_secs: int = 10
+    ) -> tuple[T | None, EmpiricalConfidence]:
+        """
+        Classifies the utterance (with confidence)
+        based upon a timeout budget. Trials run one after another.
+
+        :param utterance: text to classify
+        :param llm: textual model to utilize
+        :param num_trials: number of classifications to perform & aggregate
+        :timeout_secs: time given per LLM call
+        :return: most common classification with confidence
+        """
+
+        convo = self._convo(utterance, llm, num_trials, timeout_secs)
+        prompt = self.prompt(utterance)
+
+        results: list[T | None] = []
+        for t in range(num_trials):
+            with self._trial(t, results):
+                results[t] = (await convo.run(prompt)).output.value  # type: ignore
+
+        return self._aggregate(utterance, results)
+
+    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-positional-arguments
+    @classmethod
+    async def classify(
+        cls,
+        utterance: str,
+        enum_type: type[T],
+        llm: Model,
+        task_desc: str | None,
+        num_trials: int = 3,
+        timeout_secs: int = 10,
+    ) -> tuple[T | None, EmpiricalConfidence]:
+        """
+        One-off instantiation and calling of a classifier
+
+        :param utterance: text to classify
+        :param enum_type: type representing options
+        :param llm: textual model to utilize
+        :param task_desc: textual description of the task
+        :param num_trials: number of classifications to perform & aggregate
+        :timeout_secs: time given per LLM call
+        :return: most common classification with confidence
+        """
+
+        return await cls(enum_type, task_desc)(utterance, llm, num_trials, timeout_secs)
