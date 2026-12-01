@@ -4,8 +4,8 @@ Tests for language code
 
 import inspect
 import unittest
-from enum import StrEnum, auto
-from typing import Any, Self, cast
+from enum import Enum, StrEnum, auto
+from typing import Annotated, Any, List, Literal, Optional, Self, cast  # noqa: UP035
 
 from pydantic import BaseModel
 from pydantic.fields import Field, FieldInfo
@@ -63,7 +63,7 @@ class FruitSchema(BaseModel):
 
 
 DOC_FRUIT_SCHEMA: str = f"{FruitSchema.__name__} ({ FruitSchema.__doc__ })"
-DOC_FRUIT_VALUE: str = "value (Fruit | NoneType)"
+DOC_FRUIT_VALUE: str = "value (Fruit | None)"
 
 DESC_FRUIT_SCHEMA: str = (
     f"Base Model: { DOC_FRUIT_SCHEMA }"
@@ -92,7 +92,7 @@ value=<Fruit.CHERRY: 'cherry'>
 
 == Structural Description ==
 Base Model: FruitSchema (Response schema for Fruit), fields...
-* value (Fruit | NoneType)
+* value (Fruit | None)
 
 Enumeration: Fruit (Available fruits), options...
 * apple
@@ -151,7 +151,7 @@ value=<Fruit.CHERRY: 'cherry'>
 
 == Structural Description ==
 Base Model: FruitSchema (Response schema for Fruit), fields...
-* value (Fruit | NoneType)
+* value (Fruit | None)
 
 Enumeration: Fruit (Available fruits), options...
 * apple
@@ -220,7 +220,7 @@ class BinaryResponseSchema(BaseModel):
 DOC_BINARYRESPONSE_SCHEMA: str = (
     f"{BinaryResponseSchema.__name__} ({ BinaryResponseSchema.__doc__ })"
 )
-DOC_BINARYRESPONSE_YN: str = "yn (BinaryResponse | NoneType)"
+DOC_BINARYRESPONSE_YN: str = "yn (BinaryResponse | None)"
 
 DESC_BINARYRESPONSE_SCHEMA: str = (
     f"Base Model: { DOC_BINARYRESPONSE_SCHEMA }"
@@ -260,7 +260,7 @@ class UserRoleSchema(BaseModel):
 
 
 DOC_USERROLE_SCHEMA: str = f"{UserRoleSchema.__name__} ({ UserRoleSchema.__doc__ })"
-DOC_USERROLE_VALUE: str = "value (UserRole | NoneType)"
+DOC_USERROLE_VALUE: str = "value (UserRole | None)"
 
 DESC_USERROLE_SCHEMA: str = (
     f"Base Model: { DOC_USERROLE_SCHEMA }"
@@ -375,10 +375,10 @@ class ComplexSchema(BaseModel):
 
 DOC_COMPLEX_SCHEMA: str = f"{ComplexSchema.__name__} ({ ComplexSchema.__doc__ })"
 DOC_COMPLEX_A: str = "a (int; apple)"
-DOC_COMPLEX_B: str = "b (str | NoneType)"
+DOC_COMPLEX_B: str = "b (str | None)"
 DOC_COMPLEX_C: str = "c (tuple[str, dict[str, Fruit]]; annotation)"
 DOC_COMPLEX_E: str = "e (BinaryResponse; binary)"
-DOC_COMPLEX_Q: str = "q (BinaryResponseSchema | UserRoleSchema | NoneType; ternary)"
+DOC_COMPLEX_Q: str = "q (BinaryResponseSchema | UserRoleSchema | None; ternary)"
 DOC_COMPLEX_Z: str = "z (GenericBase[NestedSchema])"
 
 DESC_COMPLEX_SCHEMA_SHALLOW: str = (
@@ -448,6 +448,28 @@ COMBO_COMPLEX_SCHEMA_SHALLOW: str = (
 )
 
 COMBO_COMPLEX_SCHEMA_DEEP: str = f"{COMBO_COMPLEX_SCHEMA_SHALLOW}\n\n{DESC_USERROLE}"
+
+
+class Color(Enum):
+    """A color"""
+
+    RED = "red"
+
+
+class Legibility(BaseModel):
+    """Field types that prompts should name readably"""
+
+    plain: int
+    described: str = Field(description="a description")
+    constrained: int = Field(ge=1)
+    annotated_items: list[Annotated[int, Field(ge=1, le=1000)]]
+    typing_list: List[int]  # noqa: UP006
+    literal: Literal["fast", "slow"]
+    nested: dict[str, list[int]]
+    optional: Optional[int] = None  # noqa: UP045
+    union_items: list[int | None] = []
+    enum: Color = Color.RED
+    union: int | str = 0
 
 
 def _base_model_info(t: type[BaseModel]) -> dict[str, type]:
@@ -880,6 +902,37 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
             basemodel_description((FruitSchema, ComplexSchema, FruitSchema), True),
             COMBO_COMPLEX_SCHEMA_DEEP,
         )
+
+        # ===
+
+        leg = [
+            ("plain", "plain (int)"),
+            ("described", "described (str; a description)"),
+            ("constrained", "constrained (int)"),
+            ("annotated_items", "annotated_items (list[int])"),
+            ("typing_list", "typing_list (list[int])"),
+            ("literal", "literal (Literal['fast', 'slow'])"),
+            ("nested", "nested (dict[str, list[int]])"),
+            ("optional", "optional (int | None)"),
+            ("union_items", "union_items (list[int | None])"),
+            ("enum", "enum (Color)"),
+            ("union", "union (int | str)"),
+        ]
+
+        for leg_field, leg_desc in leg:
+            self.assertEqual(
+                basemodel_field_doc(
+                    leg_field,
+                    Legibility.model_fields[  # pylint: disable=unsubscriptable-object
+                        leg_field
+                    ],
+                ),
+                leg_desc,
+            )
+
+        text = basemodel_description(Legibility, True)
+        for bare in ("Annotated", "NoneType", "(List)", "(Literal)", "[Union]"):
+            self.assertNotIn(bare, text)
 
     def test_bm_population(self) -> None:
         """Tests for base model population"""

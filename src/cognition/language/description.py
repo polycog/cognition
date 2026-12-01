@@ -3,11 +3,11 @@ Describing data types
 """
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from enum import Enum
 from string import Template
-from types import GenericAlias, UnionType
-from typing import Any, Union, cast, get_args, get_origin
+from types import NoneType, UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import Field, FieldInfo
@@ -129,6 +129,39 @@ def _is_union(annotation: TypeForm[Any] | None) -> bool:
     return isinstance(annotation, UnionType) or (get_origin(annotation) is Union)
 
 
+def _type_name(annotation: object) -> str:
+    """
+    Readable name of a type annotation, for prompts
+
+    Unwraps ``Annotated``, joins unions with ``|``, lists ``Literal`` values,
+    and expands generics (``list[int]``, ``typing.List[int]``, ``dict[str, int]``).
+
+    :param annotation: type annotation
+    :return: e.g., "list[int]", "int | None", "Literal['fast', 'slow']"
+    """
+
+    if annotation is None or annotation is NoneType:
+        return "None"
+
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+
+    if origin is Annotated:
+        return _type_name(args[0])
+
+    if _is_union(annotation):  # type: ignore
+        return " | ".join(_type_name(a) for a in args)
+
+    if origin is Literal:
+        return f"Literal[{ ', '.join(repr(a) for a in args) }]"
+
+    if origin is not None and args:
+        origin_name = getattr(origin, "__name__", repr(origin))
+        return f"{origin_name}[{ ', '.join(_type_name(a) for a in args) }]"
+
+    return getattr(annotation, "__name__", repr(annotation).removeprefix("typing."))
+
+
 def basemodel_field_doc(field_name: str, field_info: FieldInfo) -> str:
     """
     A base model field's name, type, and description
@@ -138,40 +171,17 @@ def basemodel_field_doc(field_name: str, field_info: FieldInfo) -> str:
     :return: "{name} ({type}[; {desc}])"
     """
 
-    is_union = _is_union(field_info.annotation)
-
     _logger.debug(
-        "%s(%s, %s): is_union=%s, desc=%s",
+        "%s(%s, %s): desc=%s",
         basemodel_field_doc.__name__,
         field_name,
         field_info,
-        is_union,
         field_info.description,
     )
 
-    field_types: Sequence[type]
-    if is_union:
-        field_types = get_args(field_info.annotation)
-    else:
-        field_types = [cast(type, field_info.annotation)]
+    type_name = _type_name(field_info.annotation)
 
-    _logger.debug(
-        "field types: %s",
-        field_types,
-    )
-
-    def _name(thing: type | GenericAlias) -> str:
-        if isinstance(thing, GenericAlias):
-            origin = get_origin(thing)
-            args = ", ".join(_name(a) for a in get_args(thing))
-
-            return f"{origin.__name__}[{args}]"
-
-        return thing.__name__
-
-    types_names = " | ".join(_name(t) for t in field_types)
-
-    return f"{field_name} ({types_names}{ _sub_if(_t_sc, field_info.description) })"
+    return f"{field_name} ({type_name}{ _sub_if(_t_sc, field_info.description) })"
 
 
 # pylint: disable=too-many-locals
