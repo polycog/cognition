@@ -20,9 +20,10 @@ _logger = logging.getLogger(__name__)
 
 
 # pylint: disable=too-few-public-methods
-class ModelPopulator[T: BaseModel]:
+class _PopulatorBase[T: BaseModel]:
     """
-    Function to instantiate a model with values based upon an utterance
+    Shared parts of :class:`ModelPopulator` and :class:`AsyncModelPopulator`:
+    the prompt, the conversation, and logging
     """
 
     def __init__(self, model_type: type[T], task_desc: str | None) -> None:
@@ -87,6 +88,53 @@ class ModelPopulator[T: BaseModel]:
 
         return self._template.substitute(utterance=utterance, extra=extra_s)
 
+    def _convo(
+        self, utterance: str, llm: Model, extra: tuple[str, ...], timeout_secs: int
+    ) -> LanguageConvo[None, T]:
+        """
+        Logs the request and produces the conversation to run
+
+        :param utterance: text to instantiate
+        :param llm: textual model to utilize
+        :param extra: dynamic extra context to supply
+        :param timeout_secs: time given per LLM call
+        :return: conversation producing the model type
+        """
+
+        _logger.info(
+            "Attempting to populate utterance (%s) -> %s using %s",
+            utterance,
+            self._schema.__name__,
+            llm.model_name,
+        )
+
+        _logger.debug(
+            "timeout=%ss; extra=%s",
+            timeout_secs,
+            extra,
+        )
+
+        return LanguageConvo(
+            model=llm,
+            system_prompt="You are a helpful assistant.",
+            model_settings={"timeout": timeout_secs},
+            output_type=self._schema,
+        )
+
+    @staticmethod
+    def _done(utterance: str, result: T) -> T:
+        _logger.info("Populate: '%s' => %r", utterance, result)
+
+        return result
+
+
+# pylint: disable=too-few-public-methods
+class ModelPopulator[T: BaseModel](_PopulatorBase[T]):
+    """
+    Function to instantiate a model with values based upon an utterance
+    (blocking; see :class:`AsyncModelPopulator` for async code)
+    """
+
     def __call__(
         self,
         utterance: str,
@@ -105,33 +153,10 @@ class ModelPopulator[T: BaseModel]:
         :return: model instance
         """
 
-        _logger.info(
-            "Attempting to populate utterance (%s) -> %s using %s",
-            utterance,
-            self._schema.__name__,
-            llm.model_name,
-        )
+        convo = self._convo(utterance, llm, extra, timeout_secs)
+        result = convo.run_sync(self.prompt(utterance, *extra)).output
 
-        _logger.debug(
-            "timeout=%ss; extra=%s",
-            timeout_secs,
-            extra,
-        )
-
-        result = (
-            LanguageConvo(
-                model=llm,
-                system_prompt="You are a helpful assistant.",
-                model_settings={"timeout": timeout_secs},
-                output_type=self._schema,
-            )
-            .run_sync(self.prompt(utterance, *extra))
-            .output
-        )
-
-        _logger.info("Populate: '%s' => %r", utterance, result)
-
-        return result
+        return self._done(utterance, result)
 
     # pylint: disable=too-many-arguments
     # pylint: disable=too-many-positional-arguments
@@ -154,9 +179,68 @@ class ModelPopulator[T: BaseModel]:
         :param task_desc: textual description of the task
         :param extra: dynamic extra context to supply
         :timeout_secs: time given per LLM call
-        :return: most common classification with confidence
+        :return: model instance
         """
 
         return cls(model_type, task_desc)(
+            utterance, llm, *extra, timeout_secs=timeout_secs
+        )
+
+
+# pylint: disable=too-few-public-methods
+class AsyncModelPopulator[T: BaseModel](_PopulatorBase[T]):
+    """
+    Function to instantiate a model with values based upon an utterance,
+    for async code: ``model = await AsyncModelPopulator(Booking, task)(utterance, llm)``
+    """
+
+    async def __call__(
+        self,
+        utterance: str,
+        llm: Model,
+        *extra: str,
+        timeout_secs: int = 10,
+    ) -> T:
+        """
+        Produces a model instance
+        based upon a timeout budget.
+
+        :param utterance: text to instantiate
+        :param llm: textual model to utilize
+        :param extra: dynamic extra context to supply
+        :timeout_secs: time given per LLM call
+        :return: model instance
+        """
+
+        convo = self._convo(utterance, llm, extra, timeout_secs)
+        result = (await convo.run(self.prompt(utterance, *extra))).output
+
+        return self._done(utterance, result)
+
+    # pylint: disable=too-many-arguments
+    # pylint: disable=too-many-positional-arguments
+    @classmethod
+    async def populate(
+        cls,
+        utterance: str,
+        model_type: type[T],
+        llm: Model,
+        task_desc: str | None,
+        *extra: str,
+        timeout_secs: int = 10,
+    ) -> T:
+        """
+        One-off instantiation and calling of a populator
+
+        :param utterance: text to classify
+        :param model_type: type needing instantiation
+        :param llm: textual model to utilize
+        :param task_desc: textual description of the task
+        :param extra: dynamic extra context to supply
+        :timeout_secs: time given per LLM call
+        :return: model instance
+        """
+
+        return await cls(model_type, task_desc)(
             utterance, llm, *extra, timeout_secs=timeout_secs
         )
