@@ -106,6 +106,12 @@ Helpful utilities to streamline your code, including...
 pip install polycog-cognition
 ```
 
+If you type-check your code (e.g., with `mypy`), install the `typing` extra to also get the third-party stubs the library relies on:
+
+```bash
+pip install "polycog-cognition[typing]"
+```
+
 Suggested exploration plan:
 
 1. **[Tutorials](https://github.com/polycog/tutorials)**: thematic step-by-step guides, interactive Jupyter Notebooks, and complete Python reference implementations.

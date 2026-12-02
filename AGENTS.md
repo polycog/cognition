@@ -17,7 +17,7 @@ Guidance for AI coding agents working **on** this repository. If you are writing
 
 ```bash
 python -m venv venv && source venv/bin/activate
-pip install -r dev-requirements.txt   # includes `-e .`
+pip install -r dev-requirements.txt   # includes `-e .[typing]`
 source checks.sh                      # must pass before committing
 ```
 
@@ -28,6 +28,11 @@ source checks.sh                      # must pass before committing
 CI is defined in `.github/workflows/`. `checks.yml` runs `source checks.sh` on every push and PR to
 `main` across Python 3.13–3.15, so a local pass of `checks.sh` is the CI gate. If you change the
 tooling (`checks.sh`, `dev-requirements.txt`, supported Python versions), keep the workflows consistent.
+
+Dependency versions have a single home. Runtime dependencies and the optional `typing` extra (third-party
+type stubs, e.g. `types-networkx`) are declared only in `pyproject.toml`; `dev-requirements.txt` pulls them
+in via `-e .[typing]` and pins only dev tooling. Don't duplicate a stub or runtime pin in a requirements file.
+When a runtime dependency gains or loses stubs, update the `typing` extra.
 
 ## Conventions
 

@@ -8,4 +8,4 @@ packaging==26.3
 coverage==7.16.2
 
 # adding cognition
--e .
+-e .[typing]
