@@ -26,7 +26,10 @@ source checks.sh                      # must pass before committing
 `coverage`. To run one test module: `PYTHONPATH=src python -m unittest tests.test_dp`.
 
 CI is defined in `.github/workflows/`. `checks.yml` runs `source checks.sh` on every push and PR to
-`main` across Python 3.13–3.15, so a local pass of `checks.sh` is the CI gate. If you change the
+`main` across Python 3.13–3.15 with the newest dependency versions `pyproject.toml` allows, so a local
+pass of `checks.sh` is the CI gate. It also runs one job on Python 3.13 with the *oldest* allowed versions
+(`uv pip install --resolution lowest-direct`), which checks the lower bounds in `pyproject.toml`; if only
+that job fails, raise the floor there rather than pinning a version in the workflow. If you change the
 tooling (`checks.sh`, `dev-requirements.txt`, supported Python versions), keep the workflows consistent.
 
 Dependency versions have a single home. Runtime dependencies and the optional `typing` extra (third-party
