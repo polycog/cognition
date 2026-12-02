@@ -39,7 +39,7 @@ jobs:
     - name: Install dependencies (lowest)
       if: matrix.deps == 'lowest'
       run: |
-        pip install uv
+        pip install uv==0.13.12
         uv pip install --system --resolution lowest-direct -r dev-requirements.txt
 
     - name: Run checks
