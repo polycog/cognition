@@ -19,3 +19,5 @@ build
 
 .streamlit
 .env
+
+.claude/settings.local.json

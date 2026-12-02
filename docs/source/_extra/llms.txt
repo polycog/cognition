@@ -4,7 +4,7 @@
 
 Key facts for code generation:
 
-- Install with `pip install polycog-cognition`. Every public name is re-exported at the top level (`from cognition import DecisionProcess, Cogent, Operator, ...`).
+- Install with `pip install polycog-cognition` (or `pip install "polycog-cognition[typing]"` to add third-party type stubs for type-checked projects). Every public name is re-exported at the top level (`from cognition import DecisionProcess, Cogent, Operator, ...`).
 - `DecisionProcess[S]` cycles through: elaborate, then termination check, then propose (operators), then rank (evaluators; smaller rank wins, ties broken at random), then apply one action. An action returning `None` mutates state in place, and any other return value replaces the state.
 - Non-state data is reached through `io`: `io.i` (inputs/sensors), `io.o` (outputs/actuators, plus `io.o.log`), `io.e` (elaborated values), `io.a` (run arguments). Each also has a read-only mapping form (`io.input`, `io.output`, `io.elab`, `io.args`) for `.get()`, membership checks and iteration, since attribute access raises `AttributeError` on a missing key.
 - A finished decision process must be `reinit()`-ed before it can run again. `dp()` returns `None` on error unless `suppress_errors=False`.

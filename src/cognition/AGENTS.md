@@ -6,6 +6,8 @@ https://docs.polycog.ai/autoapi/. Every public symbol also has a Sphinx-style do
 package is typed (`py.typed`), so reading the source next to this file is a reliable fallback.
 
 - Install: `pip install polycog-cognition` (Python >= 3.13). Import name: `cognition`.
+  If the project runs a type checker, use `pip install "polycog-cognition[typing]"` to also get
+  the third-party type stubs (e.g., for `networkx`); the package itself is already typed (`py.typed`).
 - Every public name is re-exported at the top level: `from cognition import DecisionProcess, Cogent, ...`
   except meta tooling (`guide`): `from cognition.guide import guide_section`.
 - Read one section of this guide, for the installed version: `python -m cognition.guide "Gotchas"`
