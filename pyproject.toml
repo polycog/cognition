@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "polycog-cognition"
 dynamic = ["version"]
 dependencies = [
-    "pydantic-ai-slim[spec] ~= 2.56.0",
+    "pydantic-ai-slim[spec] ~= 2.56",
     "networkx ~= 3.7",
     "types-networkx ~= 3.6.1.20261006",
 ]
