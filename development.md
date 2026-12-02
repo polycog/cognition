@@ -36,3 +36,4 @@ Run below (stopping on errors) via `source checks.sh` (given installs via `dev-r
 3. `ruff check tests src`
 4. `black --check tests src`
 5. `validate-pyproject pyproject.toml`
+6. `cffconvert --validate`
