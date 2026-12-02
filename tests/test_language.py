@@ -11,8 +11,9 @@ from typing import Annotated, Any, List, Literal, Optional, Self, cast  # noqa: 
 
 from pydantic import BaseModel
 from pydantic.fields import Field, FieldInfo
-from pydantic_ai.messages import ModelResponse, TextPart
-from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.test import TestModel
 
 from cognition import (
     AsyncEnumClassifier,
@@ -515,9 +516,21 @@ class CountingModelFunc:
         return cls(lambda _: data)
 
 
+def _failing_model() -> FunctionModel:
+    def fail(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("model unavailable")
+
+    return FunctionModel(fail)
+
+
+async def _cancelled(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+    raise asyncio.CancelledError
+
+
 class TestLanguage(unittest.IsolatedAsyncioTestCase):
     """Tests for language code (async for pydantic language agents)"""
 
+    # pylint: disable=too-many-locals
     def test_enum_classification(self) -> None:
         """Tests for enum classification"""
 
@@ -580,6 +593,29 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(ValueError):
             asyncio.run(classifier2("🧑‍💻", model_apple2, num_trials=0))
+
+        # ===
+
+        with self.assertRaises(asyncio.CancelledError):
+            asyncio.run(
+                classifier2("🧑‍💻", FunctionModel(_cancelled), num_trials=num_trials)
+            )
+
+        # ===
+
+        sync_value, sync_conf = classifier(
+            "🧑‍💻", _failing_model(), num_trials=num_trials
+        )
+
+        self.assertIsNone(sync_value)
+        self.assertAlmostEqual(float(sync_conf), 1.0, 2)
+
+        async_value, async_conf = asyncio.run(
+            classifier2("🧑‍💻", _failing_model(), num_trials=num_trials)
+        )
+
+        self.assertIsNone(async_value)
+        self.assertAlmostEqual(float(async_conf), 1.0, 2)
 
         # ===
 
@@ -828,18 +864,37 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(
-            describe_facts((target, f_b, f_c), task_desc, model_mphg, debug=False),
+            describe_facts(
+                (f for f in (target, f_b, f_c)), task_desc, model_mphg, debug=False
+            ),
             knights_who_say,
         )
 
         self.assertEqual(
             asyncio.run(
                 describe_facts_async(
-                    (target, f_b, f_c), task_desc, model_mphg, debug=False
+                    (f for f in (target, f_b, f_c)), task_desc, model_mphg, debug=False
                 )
             ),
             knights_who_say,
         )
+
+        # ===
+
+        with self.assertRaises(RuntimeError):
+            asyncio.run(
+                AsyncFactDescriber.describe(target, task_desc, others, _failing_model())
+            )
+
+        with self.assertRaises(RuntimeError):
+            asyncio.run(
+                describe_facts_async(
+                    (f for f in (target, f_b, f_c)),
+                    task_desc,
+                    _failing_model(),
+                    debug=False,
+                )
+            )
 
         # ===
 
@@ -1131,4 +1186,34 @@ class TestLanguage(unittest.IsolatedAsyncioTestCase):
                 )
             ),
             nest,
+        )
+
+        # ===
+
+        with self.assertRaises(RuntimeError):
+            asyncio.run(
+                AsyncModelPopulator.populate(
+                    "utterance", NestedSchema, _failing_model(), task_desc
+                )
+            )
+
+    def test_run_loop(self) -> None:
+        """Tests for async versions working within an event loop"""
+
+        async def handler() -> tuple[UserRoleSchema, Fruit | None]:
+            user_role_schema = await AsyncModelPopulator(
+                UserRoleSchema, "do the thing"
+            )(
+                "head honcho",
+                TestModel(custom_output_args={"value": UserRole.ADMIN.value}),
+            )
+            fruit, _ = await AsyncEnumClassifier(Fruit, "again!!")(
+                "🖥️", TestModel(custom_output_args={"value": "apple"}), num_trials=1
+            )
+
+            return user_role_schema, fruit
+
+        assert asyncio.run(handler()) == (
+            UserRoleSchema(value=UserRole.ADMIN),
+            Fruit.APPLE,
         )
