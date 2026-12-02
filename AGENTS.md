@@ -36,6 +36,8 @@ Dependency versions have a single home. Runtime dependencies and the optional `t
 type stubs, e.g. `types-networkx`) are declared only in `pyproject.toml`; `dev-requirements.txt` pulls them
 in via `-e .[typing]` and pins only dev tooling. Don't duplicate a stub or runtime pin in a requirements file.
 When a runtime dependency gains or loses stubs, update the `typing` extra.
+Docs dependencies are pinned in `docs/requirements.in`; `docs/requirements.txt` is generated from it with
+pip-tools (`pip-compile`, see `docs/README.md`), so never edit the generated file by hand.
 
 ## Conventions
 

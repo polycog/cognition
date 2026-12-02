@@ -1,0 +1,8 @@
+# Direct dependencies of the docs build: edit this file, not requirements.txt.
+# requirements.txt is generated from it with pip-tools (see README.md).
+sphinx==9.2.0
+sphinx-autoapi==3.9.0
+myst-parser==5.2.0
+sphinx-autoapi==3.9.0
+sphinx-copybutton==0.5.2
+shibuya==2026.7.12
